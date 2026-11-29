@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   python-tests:
@@ -48,7 +49,7 @@ jobs:
         run: |
           pip install --upgrade pip setuptools wheel
           pip install -r requirements.txt
-          pip install pytest
+          pip install pytest pytest-cov
 
       - name: Generate settings module (repo expects settings.py from example)
         run: cp frontend/frontend/settings.py.example frontend/frontend/settings.py
@@ -59,7 +60,15 @@ jobs:
           python frontend/manage.py loaddata fields.json
 
       - name: Run tests
-        run: pytest -v tests/ --ignore=tests/e2e
+        run: pytest -v tests/ --ignore=tests/e2e --cov=pol --cov-report=xml:coverage.xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        with:
+          use_oidc: true
+          files: ./coverage.xml
+          flags: unittests
+          fail_ci_if_error: false
 
   lint:
     name: Lint & static checks
