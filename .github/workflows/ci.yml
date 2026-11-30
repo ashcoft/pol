@@ -48,7 +48,7 @@ jobs:
         run: |
           pip install --upgrade pip setuptools wheel
           pip install -r requirements.txt
-          pip install pytest
+          pip install pytest pytest-cov
 
       - name: Generate settings module (repo expects settings.py from example)
         run: cp frontend/frontend/settings.py.example frontend/frontend/settings.py
@@ -59,7 +59,14 @@ jobs:
           python frontend/manage.py loaddata fields.json
 
       - name: Run tests
-        run: pytest -v tests/ --ignore=tests/e2e
+        run: pytest -v tests/ --ignore=tests/e2e --cov=pol --cov-report=xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          fail_ci_if_error: false
 
   lint:
     name: Lint & static checks
