@@ -61,15 +61,16 @@ jobs:
           python frontend/manage.py loaddata fields.json
 
       - name: Run tests
-        run: pytest -v tests/ --ignore=tests/e2e --cov=pol --cov-report=xml:coverage.xml
+        run: pytest -v tests/ --ignore=tests/e2e --cov=pol --cov=frontend.frontend --cov-report=xml:coverage.xml
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        if: always()
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           use_oidc: true
           files: ./coverage.xml
           flags: unittests
-          fail_ci_if_error: false
+          fail_ci_if_error: true
 
   lint:
     name: Lint & static checks
