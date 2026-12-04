@@ -192,7 +192,7 @@ release is published.
 System build dependencies for `psycopg`, `lxml` and Scrapy, e.g. on Ubuntu/Debian:
 
 ```bash
-sudo apt-get install build-essential pkg-config libpq-dev libxml2-dev libxslt1-dev zlib1g-dev libffi-dev libssl-dev gettext
+sudo apt-get install build-essential pkg-config libpq-dev libxml2-dev libxslt1-dev libffi-dev libssl-dev gettext
 ```
 
 Optional, only if you rely on Django Pipeline's LESS/SASS compilation instead of prebuilt assets:

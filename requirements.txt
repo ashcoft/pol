@@ -1,5 +1,5 @@
 #sudo apt-get install libpq-dev libxml2-dev libxslt-dev python-dev libffi-dev gcc libssl-dev gettext
-Django==6.1.3
+Django==6.1.4
 gunicorn==27.0.1 # production WSGI server for the frontend
 whitenoise==6.12.0 # serve static files under gunicorn
 psycopg[binary]==3.3.9 # PostgreSQL driver for Django and the downloader
@@ -21,10 +21,10 @@ cssselect==1.6.0 # compat with parsel 1.5.0 (newer cssselect drops _unicode_safe
 #sudo ln -s /usr/bin/nodejs /usr/bin/node
 #sudo apt install ruby ruby-dev
 #sudo su -c "gem install sass"
-pyopenssl==26.4.0 # not directly required, pinned by Snyk to avoid a vulnerability
+pyopenssl==26.5.1 # not directly required, pinned by Snyk to avoid a vulnerability
 pyasn1==0.6.5 # not directly required, pinned by Snyk to avoid a vulnerability
 twisted==26.10.0 # not directly required, pinned by Snyk to avoid a vulnerability
-cryptography==50.0.2 # not directly required, pinned by Snyk to avoid a vulnerability
+cryptography==51.0.1 # not directly required, pinned by Snyk to avoid a vulnerability
 setuptools==84.2.1 # not directly required, pinned by Snyk to avoid a vulnerability
 zipp==4.1.2 # not directly required, pinned by Snyk to avoid a vulnerability
-idna==3.20 # not directly required, pinned by Snyk to avoid a vulnerability
+idna==3.21 # not directly required, pinned by Snyk to avoid a vulnerability
