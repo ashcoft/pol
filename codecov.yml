@@ -19,4 +19,3 @@ comment:
 ignore:
   - 'tests/**'
   - '**/*.test.*'
-# Codecov integration fix
