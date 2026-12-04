@@ -12,7 +12,6 @@ RUN apt-get update \
         libpq-dev \
         libxml2-dev \
         libxslt1-dev \
-        zlib1g-dev \
         libffi-dev \
         libssl-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -37,7 +36,6 @@ RUN apt-get update \
         libpq5 \
         libxml2 \
         libxslt1.1 \
-        zlib1g \
         curl \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
