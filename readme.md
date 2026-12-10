@@ -2,8 +2,6 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/ashcoft/pol)](https://github.com/ashcoft/pol/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python Version](https://img.shields.io/badge/Python-%E2%89%A53.12-blue?logo=python&logoColor=white)](https://python.org)
-[![Django Version](https://img.shields.io/badge/Django-6.1-092E20?logo=django&logoColor=white)](https://www.djangoproject.com)
 [![PostgreSQL Version](https://img.shields.io/badge/PostgreSQL-19-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Docker Image](https://img.shields.io/badge/ghcr.io-ashcoft%2Fpol-2496ED?logo=docker&logoColor=white)](https://github.com/ashcoft/pol/pkgs/container/pol)
 
