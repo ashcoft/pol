@@ -10,16 +10,15 @@ import re
 from hashlib import sha256
 
 # feedgenerator always writes <lastBuildDate> from latest_post_date(), which
-# falls back to "now" for an item-less feed, and pol/feed.py stamps undated
-# items with "now" too. Those timestamps say nothing about the content, so
-# they are neutralised before hashing: otherwise the validator changes on
-# every request and no reader ever gets a 304.
-_VOLATILE_DATE = re.compile(rb'<(lastBuildDate|pubDate|dc:date)>[^<]*</\1>')
+# falls back to "now" for a feed whose items carry no date. It is derived
+# metadata, so it is neutralised before hashing; item dates are left alone, so
+# a corrected article date still changes the validator.
+_VOLATILE_DATE = re.compile(rb'<lastBuildDate>[^<]*</lastBuildDate>')
 
 
 def feed_etag(body: bytes) -> bytes:
     """Return a strong validator for a serialised feed body."""
-    canonical = _VOLATILE_DATE.sub(rb'<\1/>', body)
+    canonical = _VOLATILE_DATE.sub(b'<lastBuildDate/>', body)
     return b'"' + sha256(canonical).hexdigest().encode('ascii') + b'"'
 
 

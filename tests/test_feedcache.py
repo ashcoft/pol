@@ -11,21 +11,28 @@ def test_etag_is_a_stable_quoted_sha256():
     assert etag != feed_etag(body + b' ')
 
 
-def test_etag_ignores_volatile_timestamps():
-    """feedgenerator stamps empty feeds and undated items with "now"."""
+def test_etag_ignores_last_build_date():
+    """feedgenerator derives lastBuildDate, and falls back to "now" when no item has a date."""
     first = (
         b'<rss><channel><lastBuildDate>Fri, 11 Dec 2026 15:00:00 +0000</lastBuildDate>'
-        b'<item><title>a</title><pubDate>Fri, 11 Dec 2026 15:00:00 +0000</pubDate></item>'
+        b'<item><title>a</title><pubDate>Fri, 11 Dec 2026 09:00:00 +0000</pubDate></item>'
         b'</channel></rss>'
     )
-    second = (
-        b'<rss><channel><lastBuildDate>Fri, 11 Dec 2026 15:05:00 +0000</lastBuildDate>'
-        b'<item><title>a</title><pubDate>Fri, 11 Dec 2026 15:05:00 +0000</pubDate></item>'
+    second = first.replace(b'15:00:00', b'15:05:00')
+
+    assert feed_etag(first) == feed_etag(second)
+
+
+def test_etag_tracks_item_dates_and_content():
+    """A corrected article date is a real change, so it must move the validator."""
+    base = (
+        b'<rss><channel><lastBuildDate>Fri, 11 Dec 2026 15:00:00 +0000</lastBuildDate>'
+        b'<item><title>a</title><pubDate>Fri, 11 Dec 2026 09:00:00 +0000</pubDate></item>'
         b'</channel></rss>'
     )
 
-    assert feed_etag(first) == feed_etag(second)
-    assert feed_etag(first) != feed_etag(second.replace(b'<title>a</title>', b'<title>b</title>'))
+    assert feed_etag(base) != feed_etag(base.replace(b'09:00:00', b'08:00:00'))
+    assert feed_etag(base) != feed_etag(base.replace(b'<title>a</title>', b'<title>b</title>'))
 
 
 def test_matches_exact_value_and_list():
