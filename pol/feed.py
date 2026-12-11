@@ -464,8 +464,10 @@ class Feed(object):
                     if image not in desc:
                         desc = ('<img src="%s" alt="" />'
                                 % html.escape(image, quote=True) + desc)
-            time = (_parse_date(item.get('date')) or _as_utc(item.get('time'))
-                    or datetime.datetime.now(datetime.timezone.utc))
+            # The page's own date wins; otherwise fill_time() supplies the
+            # stored first-seen timestamp. Never "now": that would change the
+            # item -- and the feed's ETag -- on every fetch.
+            time = _parse_date(item.get('date')) or _as_utc(item.get('time'))
             if 'link' in item:
                 link = _xml_text(item['link'])
                 if not _usable_url(link):
