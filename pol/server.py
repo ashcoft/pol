@@ -334,9 +334,15 @@ class Downloader(object):
             response_str = response_str.encode('utf-8')
 
         if self.feed_config:
+            fmt = (self.feed_config.get('format') or RSS).lower()
+            if self._accepts_gzip():
+                response_str = gzip.compress(response_str, mtime=0)
+                response_headers[b'Content-Encoding'] = b'gzip'
+
             # The feed is rebuilt per request, so a body hash is the only
             # reliable validator; readers revalidate instead of re-downloading.
-            etag = feed_etag(response_str)
+            # Hash the encoded body so gzip and identity do not share a strong tag.
+            etag = feed_etag(response_str, fmt)
             response_headers[b'ETag'] = etag
             response_headers[b'Cache-Control'] = b'public, max-age=60, must-revalidate'
             response_headers[b'Vary'] = b'Accept-Encoding'
@@ -358,9 +364,6 @@ class Downloader(object):
                 self.request.finish()
                 return
 
-            if self._accepts_gzip():
-                response_str = gzip.compress(response_str, mtime=0)
-                response_headers[b'Content-Encoding'] = b'gzip'
             response_headers[b'Content-Length'] = str(len(response_str)).encode('ascii')
 
         for k, v in response_headers.items():
@@ -370,15 +373,40 @@ class Downloader(object):
         self.request.finish()
 
     def _accepts_gzip(self):
+        """Honour Accept-Encoding quality values, including ``gzip;q=0``."""
         value = self.request.getHeader(b'accept-encoding')
-        if not value:
+        if value:
+            lines = [value]
+        else:
             request_headers = getattr(self.request, 'requestHeaders', None)
-            if request_headers is not None:
-                values = request_headers.getRawHeaders(b'accept-encoding') or []
-                value = b','.join(values) if values else b''
-        if isinstance(value, str):
-            value = value.encode('latin-1', 'ignore')
-        return b'gzip' in (value or b'').lower()
+            if request_headers is None:
+                return False
+            lines = request_headers.getRawHeaders(b'accept-encoding') or []
+
+        explicit = None
+        wildcard = None
+        for line in lines:
+            if isinstance(line, bytes):
+                line = line.decode('latin-1', 'ignore')
+            for part in line.split(','):
+                token, _, params = part.strip().partition(';')
+                token = token.strip().lower()
+                quality = 1.0
+                for param in params.split(';'):
+                    key, _, raw = param.strip().partition('=')
+                    if key.strip().lower() == 'q':
+                        try:
+                            quality = float(raw.strip())
+                        except ValueError:
+                            quality = 1.0
+                if token == 'gzip':
+                    explicit = quality
+                elif token == '*':
+                    wildcard = quality
+
+        if explicit is not None:
+            return explicit > 0
+        return wildcard is not None and wildcard > 0
 
     # A small compressed body can expand to hundreds of megabytes.
     MAX_DECOMPRESSED_SIZE = 32 * 1024 * 1024

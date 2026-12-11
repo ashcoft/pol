@@ -1,7 +1,9 @@
 """Feed output formats: RSS 2.0 with content, Atom 1.0, JSON Feed 1.1."""
 
 import json
+import time
 
+import pol.feed as feed_module
 from lxml import etree
 from scrapy.selector import Selector
 
@@ -38,12 +40,12 @@ def _config(fmt):
     }
 
 
-def _build(monkeypatch, fmt):
+def _build(monkeypatch, fmt, page=PAGE):
     feed = Feed({})
     monkeypatch.setattr(feed, 'fill_time', lambda feed_id, items: 0)
     monkeypatch.setattr(
         'pol.feed._image_lengths', lambda urls: {COVER: '12345'})
-    return feed.buildFeed(Selector(text=PAGE), PAGE, _config(fmt))
+    return feed.buildFeed(Selector(text=page), page, _config(fmt))
 
 
 def test_rss_includes_content_ttl_and_real_enclosure_length(monkeypatch):
@@ -74,6 +76,8 @@ def test_atom_output_has_html_content_and_enclosure(monkeypatch):
     assert '<b>one</b>' in (content.text or '')
     enclosure = root.find(".//a:entry/a:link[@rel='enclosure']", ns)
     assert enclosure.get('length') == '12345'
+    author = root.find('.//a:author/a:name', ns)
+    assert author is not None and author.text == 'RSS Finder'
 
 
 def test_json_feed_output(monkeypatch):
@@ -96,7 +100,17 @@ def test_unknown_format_falls_back_to_rss(monkeypatch):
     assert '<rss' in body
 
 
-def test_image_lengths_uses_head_and_caches(monkeypatch, http_server):
+def _wait_for_cache(url, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with feed_module._LENGTH_LOCK:
+            if url in feed_module._LENGTH_CACHE:
+                return True
+        time.sleep(0.01)
+    return False
+
+
+def test_image_lengths_warms_the_cache_without_blocking(monkeypatch, http_server):
     calls = []
 
     def route(method, handler):
@@ -106,9 +120,12 @@ def test_image_lengths_uses_head_and_caches(monkeypatch, http_server):
     http_server.routes['/cover.jpg'] = route
     monkeypatch.setattr('pol.feed.assert_public_url', lambda url: url)
     monkeypatch.setattr('pol.feed._LENGTH_CACHE', {})
+    monkeypatch.setattr('pol.feed._LENGTH_INFLIGHT', set())
 
     url = http_server.base_url + '/cover.jpg'
-    assert _image_lengths([url]) == {url: '42'}
+    # The reactor path returns before the HEAD completes.
+    assert _image_lengths([url]) == {}
+    assert _wait_for_cache(url)
     assert _image_lengths([url]) == {url: '42'}
     assert calls == ['HEAD']
 
@@ -116,6 +133,27 @@ def test_image_lengths_uses_head_and_caches(monkeypatch, http_server):
 def test_image_lengths_falls_back_to_zero(monkeypatch, http_server):
     monkeypatch.setattr('pol.feed.assert_public_url', lambda url: url)
     monkeypatch.setattr('pol.feed._LENGTH_CACHE', {})
+    monkeypatch.setattr('pol.feed._LENGTH_INFLIGHT', set())
 
     url = http_server.base_url + '/missing.jpg'
+    assert _image_lengths([url]) == {}
+    assert _wait_for_cache(url)
     assert _image_lengths([url]) == {url: '0'}
+
+
+def test_feed_drops_active_content(monkeypatch):
+    page = (
+        '<html><head><title>F</title></head><body><article>'
+        '<h2><a href="/p">P</a></h2>'
+        '<div class="desc"><p>ok</p><script>alert(1)</script>'
+        '<iframe src="https://evil.test/"></iframe></div>'
+        '</article></body></html>'
+    )
+    body, _count, _new = _build(monkeypatch, 'rss', page)
+
+    root = etree.fromstring(body.encode('utf-8'))
+    desc = root.find('.//item/description').text
+    assert 'alert(1)' not in desc
+    assert '<script' not in desc
+    assert '<iframe' not in desc
+    assert '<p>ok</p>' in desc

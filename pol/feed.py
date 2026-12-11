@@ -9,6 +9,7 @@ import hashlib
 import html
 import mimetypes
 import re, sys
+import threading
 import time
 import urllib.request
 from hashlib import md5
@@ -175,6 +176,38 @@ def _sanitize_urls(fragment):
         etree.tostring(child, encoding='unicode', method='html') for child in root)
 
 
+_ACTIVE_TAGS = frozenset({'script', 'iframe', 'embed', 'object', 'noscript'})
+
+
+def _strip_active_content(fragment):
+    """Drop elements a feed reader would execute or embed.
+
+    The description is republished as content:encoded, Atom content and JSON
+    Feed content_html, which readers render as HTML, so active markup must not
+    survive even though the RSS description tolerated it.
+    """
+    if not fragment or '<' not in fragment:
+        return fragment
+    try:
+        root = lxml_html.fragment_fromstring(fragment, create_parent='div')
+    except (etree.ParserError, ValueError, TypeError):
+        return fragment
+
+    removed = False
+    for element in list(root.iter()):
+        if not isinstance(element.tag, str):
+            continue
+        if element.tag.lower() not in _ACTIVE_TAGS:
+            continue
+        if element.getparent() is not None:
+            element.drop_tree()
+            removed = True
+    if not removed:
+        return fragment
+    return html.escape(root.text or '') + ''.join(
+        etree.tostring(child, encoding='unicode', method='html') for child in root)
+
+
 def _normalize_images(fragment, base_url):
     """Give lazy-loaded and relative <img> tags a usable absolute src."""
     if '<img' not in fragment:
@@ -286,18 +319,28 @@ def _image_mime(url):
 
 
 _LENGTH_CACHE = {}
+_LENGTH_INFLIGHT = set()
+_LENGTH_LOCK = threading.Lock()
+_LENGTH_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix='feed-length')
 _LENGTH_TTL = 24 * 60 * 60
 _LENGTH_FAILURE_TTL = 60 * 60
-_MAX_LENGTH_LOOKUPS = 16
+_MAX_LENGTH_INFLIGHT = 64
 _LENGTH_TIMEOUT = 2
 
 
 class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Re-check redirect targets so a public image URL cannot bounce to a private host."""
+    """Re-check redirect targets and keep HEAD for the redirected request."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         assert_public_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            # CPython builds the redirected request without a method, so it
+            # would default to GET and download the image body.
+            redirected.method = req.method
+        return redirected
 
 
 def _head_content_length(url):
@@ -312,44 +355,42 @@ def _head_content_length(url):
     return '0'
 
 
-def _image_lengths(urls):
-    """Return ``{url: content_length}`` for the image URLs, cached and bounded.
+def _fetch_length(url):
+    try:
+        length = _head_content_length(url)
+    except Exception:  # noqa: BLE001 - a failed HEAD must not break the feed
+        length = '0'
+    ttl = _LENGTH_TTL if length != '0' else _LENGTH_FAILURE_TTL
+    with _LENGTH_LOCK:
+        if len(_LENGTH_CACHE) > 4096:
+            _LENGTH_CACHE.clear()
+        _LENGTH_CACHE[url] = (time.monotonic() + ttl, length)
+        _LENGTH_INFLIGHT.discard(url)
 
-    Feed readers need a real enclosure length, but a feed build must not wait on
-    many slow hosts. Only uncached URLs are fetched, at most
-    ``_MAX_LENGTH_LOOKUPS`` per build, in parallel with a short timeout.
+
+def _image_lengths(urls):
+    """Return the cached ``{url: content_length}`` for the image URLs.
+
+    This runs on the Twisted reactor thread, so it never waits for the network.
+    Uncached URLs are queued on a small worker pool and picked up on the next
+    request; until then the enclosure length falls back to ``0``.
     """
     now = time.monotonic()
     lengths = {}
-    pending = []
-    for url in urls:
-        if not url:
-            continue
-        cached = _LENGTH_CACHE.get(url)
-        if cached and cached[0] > now:
-            lengths[url] = cached[1]
-        elif url not in pending:
-            pending.append(url)
-
-    pending = pending[:_MAX_LENGTH_LOOKUPS]
-    if not pending:
-        return lengths
-
-    with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(8, len(pending))) as pool:
-        futures = {pool.submit(_head_content_length, url): url for url in pending}
-        for future in concurrent.futures.as_completed(futures):
-            url = futures[future]
-            try:
-                length = future.result()
-            except Exception:  # noqa: BLE001 - a failed HEAD must not break the feed
-                length = '0'
-            ttl = _LENGTH_TTL if length != '0' else _LENGTH_FAILURE_TTL
-            if len(_LENGTH_CACHE) > 4096:
-                _LENGTH_CACHE.clear()
-            _LENGTH_CACHE[url] = (now + ttl, length)
-            lengths[url] = length
-
+    with _LENGTH_LOCK:
+        for url in urls:
+            if not url:
+                continue
+            cached = _LENGTH_CACHE.get(url)
+            if cached and cached[0] > now:
+                lengths[url] = cached[1]
+            elif (url not in _LENGTH_INFLIGHT
+                  and len(_LENGTH_INFLIGHT) < _MAX_LENGTH_INFLIGHT):
+                _LENGTH_INFLIGHT.add(url)
+                try:
+                    _LENGTH_EXECUTOR.submit(_fetch_length, url)
+                except RuntimeError:
+                    _LENGTH_INFLIGHT.discard(url)
     return lengths
 
 
@@ -512,7 +553,8 @@ class Feed(object):
             title = item['title'] if 'title' in item else ''
             title = _xml_text(re.sub(r'<[^>]+>', '', title)).strip()
             raw_desc = item['description'] if 'description' in item else ''
-            desc = _xml_text(_sanitize_urls(_normalize_images(raw_desc, base_url)))
+            desc = _xml_text(_strip_active_content(
+                _sanitize_urls(_normalize_images(raw_desc, base_url))))
             # Keep the fallback GUID on the legacy description pipeline. Only
             # the published description is sanitized, so a sanitizer change
             # does not make readers treat an old post as new.

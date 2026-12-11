@@ -80,6 +80,7 @@ def build_atom(feed_config, entries, feed_uri):
         description=feed_config['description'],
         language=feed_config.get('language', 'en'),
         feed_guid=feed_uri,
+        author_name=feed_config.get('author_name', 'RSS Finder'),
     )
     _add_entries(feed, entries)
     return feed.writeString('utf-8')

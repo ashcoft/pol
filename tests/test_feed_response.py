@@ -159,7 +159,7 @@ def test_feed_response_stays_identity_without_gzip():
 
 
 def test_feed_304_keeps_vary_header():
-    first = FakeRequest()
+    first = FakeRequest(extra_headers={b"accept-encoding": b"gzip"})
     _downloader(first).writeResponse(_scrapy_response())
     etag = first.headers[b"ETag"]
 
@@ -184,3 +184,22 @@ def test_feed_content_type_matches_format(fmt, content_type):
     downloader.writeResponse(_scrapy_response())
 
     assert request.headers[b"Content-Type"] == content_type
+
+
+def test_feed_response_honors_gzip_q_zero():
+    request = FakeRequest(extra_headers={b"accept-encoding": b"gzip;q=0, identity;q=1"})
+
+    _downloader(request).writeResponse(_scrapy_response())
+
+    assert b"Content-Encoding" not in request.headers
+    assert request.body == FEED_BODY.encode("utf-8")
+
+
+def test_gzip_and_identity_use_different_strong_etags():
+    identity = FakeRequest()
+    _downloader(identity).writeResponse(_scrapy_response())
+
+    gzipped = FakeRequest(extra_headers={b"accept-encoding": b"gzip"})
+    _downloader(gzipped).writeResponse(_scrapy_response())
+
+    assert identity.headers[b"ETag"] != gzipped.headers[b"ETag"]
