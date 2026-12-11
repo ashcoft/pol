@@ -71,3 +71,31 @@ def test_missing_header_never_matches():
     assert not etag_matches(None, etag)
     assert not etag_matches(b'', etag)
     assert not etag_matches(b'   ', etag)
+
+
+def test_etag_ignores_the_atom_feed_updated_time():
+    first = (
+        b'<feed><updated>2026-12-11T15:00:00Z</updated>'
+        b'<entry><updated>2026-12-11T09:00:00Z</updated><title>a</title></entry></feed>'
+    )
+    second = first.replace(b'2026-12-11T15:00:00Z', b'2026-12-11T15:05:00Z')
+
+    assert feed_etag(first, 'atom') == feed_etag(second, 'atom')
+
+
+def test_etag_tracks_the_entry_updated_time():
+    first = (
+        b'<feed><updated>2026-12-11T15:00:00Z</updated>'
+        b'<entry><updated>2026-12-11T09:00:00Z</updated><title>a</title></entry></feed>'
+    )
+    second = first.replace(b'2026-12-11T09:00:00Z', b'2026-12-11T08:00:00Z')
+
+    assert feed_etag(first, 'atom') != feed_etag(second, 'atom')
+
+
+def test_etag_keeps_json_updated_markup():
+    """JSON content_html may contain literal <updated>; it must still be hashed."""
+    first = b'{"content_html":"<updated>a</updated>"}'
+    second = b'{"content_html":"<updated>b</updated>"}'
+
+    assert feed_etag(first, 'json') != feed_etag(second, 'json')

@@ -1,6 +1,7 @@
 import w3lib.url
 import w3lib.html
 
+import concurrent.futures
 import six
 from lxml import etree
 from lxml import html as lxml_html
@@ -8,10 +9,12 @@ import hashlib
 import html
 import mimetypes
 import re, sys
+import threading
+import time
+import urllib.request
 from hashlib import md5
 
 from dateutil import parser as date_parser
-from feedgenerator import Rss201rev2Feed, Enclosure
 import datetime
 
 from contextlib import closing
@@ -19,6 +22,8 @@ from settings import DATABASES, DOWNLOADER_USER_AGENT
 from twisted.logger import Logger
 
 from .db import get_conn
+from .feedformats import BUILDERS, RSS
+from .reader.safety import assert_public_url
 
 
 log = Logger()
@@ -171,6 +176,38 @@ def _sanitize_urls(fragment):
         etree.tostring(child, encoding='unicode', method='html') for child in root)
 
 
+_ACTIVE_TAGS = frozenset({'script', 'iframe', 'embed', 'object', 'noscript'})
+
+
+def _strip_active_content(fragment):
+    """Drop elements a feed reader would execute or embed.
+
+    The description is republished as content:encoded, Atom content and JSON
+    Feed content_html, which readers render as HTML, so active markup must not
+    survive even though the RSS description tolerated it.
+    """
+    if not fragment or '<' not in fragment:
+        return fragment
+    try:
+        root = lxml_html.fragment_fromstring(fragment, create_parent='div')
+    except (etree.ParserError, ValueError, TypeError):
+        return fragment
+
+    removed = False
+    for element in list(root.iter()):
+        if not isinstance(element.tag, str):
+            continue
+        if element.tag.lower() not in _ACTIVE_TAGS:
+            continue
+        if element.getparent() is not None:
+            element.drop_tree()
+            removed = True
+    if not removed:
+        return fragment
+    return html.escape(root.text or '') + ''.join(
+        etree.tostring(child, encoding='unicode', method='html') for child in root)
+
+
 def _normalize_images(fragment, base_url):
     """Give lazy-loaded and relative <img> tags a usable absolute src."""
     if '<img' not in fragment:
@@ -279,6 +316,82 @@ def _image_mime(url):
         return 'image/jpeg'
     mime, _ = mimetypes.guess_type(path)
     return mime if mime and mime.startswith('image/') else 'image/jpeg'
+
+
+_LENGTH_CACHE = {}
+_LENGTH_INFLIGHT = set()
+_LENGTH_LOCK = threading.Lock()
+_LENGTH_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix='feed-length')
+_LENGTH_TTL = 24 * 60 * 60
+_LENGTH_FAILURE_TTL = 60 * 60
+_MAX_LENGTH_INFLIGHT = 64
+_LENGTH_TIMEOUT = 2
+
+
+class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-check redirect targets and keep HEAD for the redirected request."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        assert_public_url(newurl)
+        redirected = super().redirect_request(
+            req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            # CPython builds the redirected request without a method, so it
+            # would default to GET and download the image body.
+            redirected.method = req.method
+        return redirected
+
+
+def _head_content_length(url):
+    assert_public_url(url)
+    opener = urllib.request.build_opener(_GuardedRedirectHandler())
+    request = urllib.request.Request(
+        url, method='HEAD', headers={'User-Agent': DOWNLOADER_USER_AGENT})
+    with opener.open(request, timeout=_LENGTH_TIMEOUT) as response:
+        value = response.headers.get('Content-Length')
+    if value and value.isdigit() and int(value) > 0:
+        return str(int(value))
+    return '0'
+
+
+def _fetch_length(url):
+    try:
+        length = _head_content_length(url)
+    except Exception:  # noqa: BLE001 - a failed HEAD must not break the feed
+        length = '0'
+    ttl = _LENGTH_TTL if length != '0' else _LENGTH_FAILURE_TTL
+    with _LENGTH_LOCK:
+        if len(_LENGTH_CACHE) > 4096:
+            _LENGTH_CACHE.clear()
+        _LENGTH_CACHE[url] = (time.monotonic() + ttl, length)
+        _LENGTH_INFLIGHT.discard(url)
+
+
+def _image_lengths(urls):
+    """Return the cached ``{url: content_length}`` for the image URLs.
+
+    This runs on the Twisted reactor thread, so it never waits for the network.
+    Uncached URLs are queued on a small worker pool and picked up on the next
+    request; until then the enclosure length falls back to ``0``.
+    """
+    now = time.monotonic()
+    lengths = {}
+    with _LENGTH_LOCK:
+        for url in urls:
+            if not url:
+                continue
+            cached = _LENGTH_CACHE.get(url)
+            if cached and cached[0] > now:
+                lengths[url] = cached[1]
+            elif (url not in _LENGTH_INFLIGHT
+                  and len(_LENGTH_INFLIGHT) < _MAX_LENGTH_INFLIGHT):
+                _LENGTH_INFLIGHT.add(url)
+                try:
+                    _LENGTH_EXECUTOR.submit(_fetch_length, url)
+                except RuntimeError:
+                    _LENGTH_INFLIGHT.discard(url)
+    return lengths
 
 
 class Feed(object):
@@ -425,13 +538,9 @@ class Feed(object):
 
         #build feed
         feed_uri = _xml_text(feed_config['uri'])
-        feed = Rss201rev2Feed(
-            title = _xml_text(title) if title else 'RSS Finder: ' + feed_uri,
-            link = feed_uri,
-            description = _xml_text("Generated by RSS Finder.\n" +
-                "Source page: " + feed_uri),
-            language = "en",
-        )
+        feed_title = _xml_text(title) if title else 'RSS Finder: ' + feed_uri
+        feed_description = _xml_text("Generated by RSS Finder.\n" +
+            "Source page: " + feed_uri)
         new_post_cnt = self.fill_time(feed_config['id'], items)
 
         try:
@@ -439,11 +548,13 @@ class Feed(object):
         except ValueError:
             base_url = feed_config['uri']
 
+        entries = []
         for item in items:
             title = item['title'] if 'title' in item else ''
             title = _xml_text(re.sub(r'<[^>]+>', '', title)).strip()
             raw_desc = item['description'] if 'description' in item else ''
-            desc = _xml_text(_sanitize_urls(_normalize_images(raw_desc, base_url)))
+            desc = _xml_text(_strip_active_content(
+                _sanitize_urls(_normalize_images(raw_desc, base_url))))
             # Keep the fallback GUID on the legacy description pipeline. Only
             # the published description is sanitized, so a sanitizer change
             # does not make readers treat an old post as new.
@@ -467,7 +578,7 @@ class Feed(object):
             # The page's own date wins; otherwise fill_time() supplies the
             # stored first-seen timestamp. Never "now": that would change the
             # item -- and the feed's ETag -- on every fetch.
-            time = _parse_date(item.get('date')) or _as_utc(item.get('time'))
+            published = _parse_date(item.get('date')) or _as_utc(item.get('time'))
             if 'link' in item:
                 link = _xml_text(item['link'])
                 if not _usable_url(link):
@@ -479,15 +590,29 @@ class Feed(object):
                     identity = _xml_text((item.get('date') or '') + (item.get('image') or ''))
                 fragment = md5(identity.encode('utf-8'), usedforsecurity=False).hexdigest()  # nosec B324  # nosemgrep
                 link = self.url_hash_regexp.sub('#' + fragment, feed_uri)
-            feed.add_item(
-                title = title,
-                link = link,
-                unique_id = link,
-                description = desc,
-                enclosures=[Enclosure(image, '0', _image_mime(image))] if image else (),
-                pubdate = time
-            )
-        return [feed.writeString('utf-8'), len(items), new_post_cnt]
+            entries.append({
+                'title': title,
+                'link': link,
+                'description': desc,
+                'content': desc,
+                'pubdate': published,
+                'image': image or '',
+            })
+
+        lengths = _image_lengths([entry['image'] for entry in entries])
+        for entry in entries:
+            if entry['image']:
+                entry['image_length'] = lengths.get(entry['image'], '0')
+                entry['image_mime'] = _image_mime(entry['image'])
+
+        fmt = (feed_config.get('format') or RSS).lower()
+        if fmt not in BUILDERS:
+            fmt = RSS
+        body = BUILDERS[fmt](
+            {'title': feed_title, 'description': feed_description,
+             'language': 'en', 'ttl': 60},
+            entries, feed_uri)
+        return [body, len(items), new_post_cnt]
 
     def getFeedData(self, feed_id):
         # get url, xpathes

@@ -1,4 +1,6 @@
-"""Response headers for published feeds (conditional GET)."""
+"""Response headers for published feeds (conditional GET, gzip, formats)."""
+
+import gzip
 
 import pytest
 
@@ -20,12 +22,13 @@ class FakeHeaders:
 class FakeRequest:
     """Just enough of a Twisted request for ``Downloader.writeResponse``."""
 
-    def __init__(self, if_none_match=None, header_lines=None):
+    def __init__(self, if_none_match=None, header_lines=None, extra_headers=None):
         self.headers = {}
         self.code = 200
         self.body = b""
         self.finished = False
         self.client = type("Client", (), {"host": "127.0.0.1"})()
+        self.extra_headers = extra_headers or {}
 
         lines = header_lines if header_lines is not None else (
             [if_none_match] if if_none_match else []
@@ -33,7 +36,9 @@ class FakeRequest:
         self.requestHeaders = FakeHeaders(lines)
 
     def getHeader(self, key):
-        return None
+        if isinstance(key, str):
+            key = key.encode("latin-1")
+        return self.extra_headers.get(key)
 
     def setHeader(self, key, value):
         self.headers[key] = value
@@ -131,3 +136,70 @@ def test_non_feed_response_has_no_etag():
 
     assert b"ETag" not in request.headers
     assert b"Cache-Control" not in request.headers
+
+
+def test_feed_response_gzips_when_accepted():
+    request = FakeRequest(extra_headers={b"accept-encoding": b"gzip, br"})
+
+    _downloader(request).writeResponse(_scrapy_response())
+
+    assert request.headers[b"Content-Encoding"] == b"gzip"
+    assert request.headers[b"Vary"] == b"Accept-Encoding"
+    assert request.headers[b"Content-Length"] == str(len(request.body)).encode()
+    assert gzip.decompress(request.body) == FEED_BODY.encode("utf-8")
+
+
+def test_feed_response_stays_identity_without_gzip():
+    request = FakeRequest()
+
+    _downloader(request).writeResponse(_scrapy_response())
+
+    assert b"Content-Encoding" not in request.headers
+    assert request.body == FEED_BODY.encode("utf-8")
+
+
+def test_feed_304_keeps_vary_header():
+    first = FakeRequest(extra_headers={b"accept-encoding": b"gzip"})
+    _downloader(first).writeResponse(_scrapy_response())
+    etag = first.headers[b"ETag"]
+
+    second = FakeRequest(if_none_match=etag, extra_headers={b"accept-encoding": b"gzip"})
+    _downloader(second).writeResponse(_scrapy_response())
+
+    assert second.code == 304
+    assert second.headers[b"Vary"] == b"Accept-Encoding"
+    assert b"Content-Encoding" not in second.headers
+
+
+@pytest.mark.parametrize("fmt, content_type", [
+    ("rss", b"text/xml; charset=utf-8"),
+    ("atom", b"application/atom+xml; charset=utf-8"),
+    ("json", b"application/feed+json; charset=utf-8"),
+])
+def test_feed_content_type_matches_format(fmt, content_type):
+    request = FakeRequest()
+    downloader = _downloader(request)
+    downloader.feed_config["format"] = fmt
+
+    downloader.writeResponse(_scrapy_response())
+
+    assert request.headers[b"Content-Type"] == content_type
+
+
+def test_feed_response_honors_gzip_q_zero():
+    request = FakeRequest(extra_headers={b"accept-encoding": b"gzip;q=0, identity;q=1"})
+
+    _downloader(request).writeResponse(_scrapy_response())
+
+    assert b"Content-Encoding" not in request.headers
+    assert request.body == FEED_BODY.encode("utf-8")
+
+
+def test_gzip_and_identity_use_different_strong_etags():
+    identity = FakeRequest()
+    _downloader(identity).writeResponse(_scrapy_response())
+
+    gzipped = FakeRequest(extra_headers={b"accept-encoding": b"gzip"})
+    _downloader(gzipped).writeResponse(_scrapy_response())
+
+    assert identity.headers[b"ETag"] != gzipped.headers[b"ETag"]

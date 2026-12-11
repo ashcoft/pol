@@ -14,11 +14,21 @@ from hashlib import sha256
 # metadata, so it is neutralised before hashing; item dates are left alone, so
 # a corrected article date still changes the validator.
 _VOLATILE_DATE = re.compile(rb'<lastBuildDate>[^<]*</lastBuildDate>')
+# Atom derives the feed-level <updated> from the same fallback. Item-level
+# <updated> elements are real data, so only the first occurrence is neutralised.
+_FEED_UPDATED = re.compile(rb'<updated>[^<]*</updated>')
 
 
-def feed_etag(body: bytes) -> bytes:
-    """Return a strong validator for a serialised feed body."""
+def feed_etag(body: bytes, fmt: str = 'rss') -> bytes:
+    """Return a strong validator for a serialised feed body.
+
+    Only Atom has a derived feed-level ``<updated>``; JSON Feed bodies keep
+    literal ``<updated>`` markup inside ``content_html``, so they must be hashed
+    unchanged or two different posts can share an ETag.
+    """
     canonical = _VOLATILE_DATE.sub(b'<lastBuildDate/>', body)
+    if fmt == 'atom':
+        canonical = _FEED_UPDATED.sub(b'<updated/>', canonical, count=1)
     return b'"' + sha256(canonical).hexdigest().encode('ascii') + b'"'
 
 
