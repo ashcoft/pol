@@ -34,6 +34,7 @@ from .feed import Feed
 from .client import ppReadBody, IGNORE_SIZE
 from .reader.errors import InvalidURLError, UnresolvableURLError
 from .reader.safety import assert_public_url
+from .feedcache import etag_matches, feed_etag
 from .reader.web import ReaderEndpoints
 
 from twisted.logger import Logger
@@ -325,11 +326,26 @@ class Downloader(object):
         else: # images and such
             response_str = sresponse.body
 
+        if isinstance(response_str, str):
+            response_str = response_str.encode('utf-8')
+
+        if self.feed_config:
+            # The feed is rebuilt per request, so a body hash is the only
+            # reliable validator; readers revalidate instead of re-downloading.
+            etag = feed_etag(response_str)
+            response_headers[b'ETag'] = etag
+            response_headers[b'Cache-Control'] = b'public, max-age=60, must-revalidate'
+
+            if etag_matches(self.request.getHeader(b'if-none-match'), etag):
+                self.request.setResponseCode(304)
+                self.request.setHeader(b'ETag', etag)
+                self.request.setHeader(b'Cache-Control', response_headers[b'Cache-Control'])
+                self.request.finish()
+                return
+
         for k, v in response_headers.items():
             self.request.setHeader(k, v)
 
-        if isinstance(response_str, str):
-            response_str = response_str.encode('utf-8')
         self.request.write(response_str)
         self.request.finish()
 
