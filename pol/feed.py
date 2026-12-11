@@ -464,8 +464,9 @@ class Feed(object):
                     if image not in desc:
                         desc = ('<img src="%s" alt="" />'
                                 % html.escape(image, quote=True) + desc)
-            # No date on the page means no <pubDate>: stamping "now" would
-            # change the item on every fetch, and the feed's ETag with it.
+            # The page's own date wins; otherwise fill_time() supplies the
+            # stored first-seen timestamp. Never "now": that would change the
+            # item -- and the feed's ETag -- on every fetch.
             time = _parse_date(item.get('date')) or _as_utc(item.get('time'))
             if 'link' in item:
                 link = _xml_text(item['link'])
