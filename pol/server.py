@@ -1,6 +1,7 @@
 from __future__ import print_function
 from datetime import datetime
 from hashlib import sha256
+import gzip
 import json
 import pickle
 import zlib
@@ -35,6 +36,7 @@ from .client import ppReadBody, IGNORE_SIZE
 from .reader.errors import InvalidURLError, UnresolvableURLError
 from .reader.safety import assert_public_url
 from .feedcache import etag_matches, feed_etag
+from .feedformats import CONTENT_TYPES, RSS
 from .reader.web import ReaderEndpoints
 
 from twisted.logger import Logger
@@ -322,7 +324,9 @@ class Downloader(object):
             ip = self.request.getHeader('x-real-ip') or self.request.client.host
             response_str = self.prepare_response_str(sresponse.selector, sresponse.headers, sresponse.text, sresponse.url, ip)
             if self.feed_config:
-                response_headers = {b"Content-Type": b'text/xml; charset=utf-8'}
+                fmt = (self.feed_config.get('format') or RSS).lower()
+                content_type = CONTENT_TYPES.get(fmt, CONTENT_TYPES[RSS])
+                response_headers = {b"Content-Type": content_type.encode('ascii')}
         else: # images and such
             response_str = sresponse.body
 
@@ -335,6 +339,7 @@ class Downloader(object):
             etag = feed_etag(response_str)
             response_headers[b'ETag'] = etag
             response_headers[b'Cache-Control'] = b'public, max-age=60, must-revalidate'
+            response_headers[b'Vary'] = b'Accept-Encoding'
 
             # A client may repeat the header; getHeader() keeps only the last
             # field line, so read every value Twisted collected.
@@ -349,14 +354,31 @@ class Downloader(object):
                 self.request.setResponseCode(304)
                 self.request.setHeader(b'ETag', etag)
                 self.request.setHeader(b'Cache-Control', response_headers[b'Cache-Control'])
+                self.request.setHeader(b'Vary', b'Accept-Encoding')
                 self.request.finish()
                 return
+
+            if self._accepts_gzip():
+                response_str = gzip.compress(response_str, mtime=0)
+                response_headers[b'Content-Encoding'] = b'gzip'
+            response_headers[b'Content-Length'] = str(len(response_str)).encode('ascii')
 
         for k, v in response_headers.items():
             self.request.setHeader(k, v)
 
         self.request.write(response_str)
         self.request.finish()
+
+    def _accepts_gzip(self):
+        value = self.request.getHeader(b'accept-encoding')
+        if not value:
+            request_headers = getattr(self.request, 'requestHeaders', None)
+            if request_headers is not None:
+                values = request_headers.getRawHeaders(b'accept-encoding') or []
+                value = b','.join(values) if values else b''
+        if isinstance(value, str):
+            value = value.encode('latin-1', 'ignore')
+        return b'gzip' in (value or b'').lower()
 
     # A small compressed body can expand to hundreds of megabytes.
     MAX_DECOMPRESSED_SIZE = 32 * 1024 * 1024
@@ -489,7 +511,7 @@ class Downloader(object):
 class Site(resource.Resource):
     isLeaf = True
 
-    feed_regexp = re.compile(rb'^/feed/(\d{1,10})')
+    feed_regexp = re.compile(rb'^/feed/(\d{1,10})(?:\.(atom|json|rss|xml))?')
 
 
     def __init__(self, db_creds, snapshot_dir, user_agent, debug=False, limiter=None, memon=None, stat_tool=None, prefetch_dir=None, feed=None, downloadercls=None, max_size=IGNORE_SIZE, reader=None, allow_private=False):
@@ -637,7 +659,11 @@ class Site(resource.Resource):
             return NOT_DONE_YET
         elif self.feed_regexp.match(request.uri) is not None: # feed
 
-            feed_id = self.feed_regexp.match(request.uri).groups()[0].decode('ascii')
+            feed_match = self.feed_regexp.match(request.uri)
+            feed_id = feed_match.groups()[0].decode('ascii')
+            feed_format = (feed_match.groups()[1] or b'rss').decode('ascii')
+            if feed_format == 'xml':
+                feed_format = RSS
             sanitize = request.uri.endswith(b'?sanitize=Y')
 
             time_left = self.limiter.check_request_time_limit(request.uri) if self.limiter else 0
@@ -652,6 +678,7 @@ class Site(resource.Resource):
                     return res.encode('utf-8')
 
                 url, feed_config = res
+                feed_config['format'] = feed_format
                 url = _http_url(url)
                 if not url:
                     request.setResponseCode(400)

@@ -51,3 +51,11 @@ def test_site_reports_a_host_that_cannot_be_resolved(monkeypatch):
     site.allow_private = False
     assert site._url_error('http://example.com/') == 'This URL could not be resolved.'
     assert site._url_allowed('http://example.com/') is False
+
+
+def test_feed_route_accepts_format_suffixes():
+    assert Site.feed_regexp.match(b'/feed/3').groups() == (b'3', None)
+    assert Site.feed_regexp.match(b'/feed/3.atom').groups() == (b'3', b'atom')
+    assert Site.feed_regexp.match(b'/feed/3.json').groups() == (b'3', b'json')
+    assert Site.feed_regexp.match(b'/feed/3.xml').groups() == (b'3', b'xml')
+    assert Site.feed_regexp.match(b'/feed/3?sanitize=Y').groups() == (b'3', None)
