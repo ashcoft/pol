@@ -336,7 +336,16 @@ class Downloader(object):
             response_headers[b'ETag'] = etag
             response_headers[b'Cache-Control'] = b'public, max-age=60, must-revalidate'
 
-            if etag_matches(self.request.getHeader(b'if-none-match'), etag):
+            # A client may repeat the header; getHeader() keeps only the last
+            # field line, so read every value Twisted collected.
+            request_headers = getattr(self.request, 'requestHeaders', None)
+            if request_headers is not None:
+                received = request_headers.getRawHeaders(b'if-none-match') or []
+            else:
+                single = self.request.getHeader(b'if-none-match')
+                received = [single] if single else []
+
+            if any(etag_matches(value, etag) for value in received):
                 self.request.setResponseCode(304)
                 self.request.setHeader(b'ETag', etag)
                 self.request.setHeader(b'Cache-Control', response_headers[b'Cache-Control'])

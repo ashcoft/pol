@@ -9,21 +9,30 @@ from scrapy.http import TextResponse
 from pol.server import Downloader
 
 
+class FakeHeaders:
+    def __init__(self, values):
+        self._values = values
+
+    def getRawHeaders(self, name):
+        return self._values
+
+
 class FakeRequest:
     """Just enough of a Twisted request for ``Downloader.writeResponse``."""
 
-    def __init__(self, if_none_match=None):
+    def __init__(self, if_none_match=None, header_lines=None):
         self.headers = {}
         self.code = 200
         self.body = b""
         self.finished = False
-        self._if_none_match = if_none_match
         self.client = type("Client", (), {"host": "127.0.0.1"})()
 
-    def getHeader(self, key):
-        if key in (b"if-none-match", "if-none-match"):
-            return self._if_none_match
+        lines = header_lines if header_lines is not None else (
+            [if_none_match] if if_none_match else []
+        )
+        self.requestHeaders = FakeHeaders(lines)
 
+    def getHeader(self, key):
         return None
 
     def setHeader(self, key, value):
@@ -39,7 +48,11 @@ class FakeRequest:
         self.finished = True
 
 
-FEED_BODY = '<rss version="2.0"><channel><title>t</title></channel></rss>'
+FEED_BODY = (
+    '<rss version="2.0"><channel><title>t</title>'
+    "<lastBuildDate>Fri, 11 Dec 2026 15:00:00 +0000</lastBuildDate>"
+    "</channel></rss>"
+)
 
 
 def _scrapy_response():
@@ -88,6 +101,27 @@ def test_feed_response_answers_304_when_etag_matches():
     assert second.body == b""
     assert second.headers[b"ETag"] == etag
     assert second.finished is True
+
+
+def test_matches_any_repeated_header_line():
+    """getHeader() keeps only the last field line; all values must be read."""
+    first = FakeRequest()
+    _downloader(first).writeResponse(_scrapy_response())
+    etag = first.headers[b"ETag"]
+
+    second = FakeRequest(header_lines=[etag, b'"other"'])
+    _downloader(second).writeResponse(_scrapy_response())
+
+    assert second.code == 304
+
+
+def test_bogus_etag_still_returns_the_body():
+    request = FakeRequest(if_none_match=b'"nope"')
+
+    _downloader(request).writeResponse(_scrapy_response())
+
+    assert request.code == 200
+    assert request.body == FEED_BODY.encode("utf-8")
 
 
 def test_non_feed_response_has_no_etag():
