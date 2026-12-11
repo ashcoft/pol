@@ -389,8 +389,8 @@ class Downloader(object):
             if isinstance(line, bytes):
                 line = line.decode('latin-1', 'ignore')
             for part in line.split(','):
-                token, _, params = part.strip().partition(';')
-                token = token.strip().lower()
+                coding, _, params = part.strip().partition(';')
+                coding = coding.strip().lower()
                 quality = 1.0
                 for param in params.split(';'):
                     key, _, raw = param.strip().partition('=')
@@ -399,9 +399,9 @@ class Downloader(object):
                             quality = float(raw.strip())
                         except ValueError:
                             quality = 1.0
-                if token == 'gzip':
+                if coding == 'gzip':
                     explicit = quality
-                elif token == '*':
+                elif coding == '*':
                     wildcard = quality
 
         if explicit is not None:
